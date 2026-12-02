@@ -1,70 +1,62 @@
 # vless-audit
 
-面向单台 Linux VPS 的轻量级 `AF_PACKET` 旁路流量、域名与来源 IP 审计工具。
+部署在单台 Linux VPS 上的流量审计服务。Rust 采集器通过 `AF_PACKET` 汇总本机发起的 IPv4 TCP 80/443 网页连接，从 TLS SNI 或 HTTP Host 提取域名，经公共后缀列表归并后写入 SQLite。Axum 提供本机仪表盘，查看流量趋势、域名排行和近期明细。
 
-## 特性
-- **单套接字全功能采集**：基于 `AF_PACKET/SOCK_RAW` + cBPF 过滤 IPv4 TCP 80/443，双向负载字节计数与域名识别（TLS SNI / HTTP Host，支持多 TCP 分段与跨 TLS Record 重组）。
-- **零改动 VLESS**：通过本机出站方向（主动 SYN + `PACKET_OUTGOING`）严格隔离入站隧道流与本机出站网页连接。
-- **低资源单静态二进制**：Rust + `rusqlite (bundled)` + `axum` + `rust-embed`，SQLite WAL 模式，5 分钟时间窗聚合 + PSL 主域名归并。
-- **可选来源 IP 统计**：指定直连 VLESS 的 TCP 端口，按 IPv4 对端聚合上传、下载、TCP 完整握手次数和最近活动。采集器复用原有抓包套接字与本地 SQLite。
-- **零公网暴露**：仅监听 loopback（默认 `127.0.0.1:18080`），配合 Cloudflare Tunnel (`HTTP/2`) + Cloudflare Access (`Protect with Access`) 安全访问。
+可选的入站端口配置会按采集网卡可见的 IPv4 对端记录上传、下载、完整 TCP 握手及最近活动。经过反代或 NAT 时，来源是实际可见的对端。负载字节数包含重传。可为来源 IP 配置本地 MaxMind 格式的国家库以显示地区分布。 [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) · [地图数据出处](https://github.com/nvkelso/natural-earth-vector/tree/v5.1.1/geojson)
 
-## 本地交叉编译（WSL Debian 13）
-```bash
+## 构建
+
+在 x86_64 Linux 或 Debian 13 WSL 中准备 Rust 工具链及 C 编译器。构建脚本使用锁定依赖，先运行 Rust 测试，再构建 x86_64 GNU 发布二进制并计算校验值。
+
+```sh
 bash deploy/build_linux.sh
 ```
-核心编译命令：
-```bash
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --target x86_64-unknown-linux-gnu
+
+二进制位于 `dist/vless-audit`，包含 SQLite 和 Web 静态资源。 [Rust 依赖](Cargo.toml)
+
+## 安装与验证
+
+将二进制以及 `deploy/` 中的服务文件和安装脚本传到目标 Linux VPS。以下命令在仓库目录或相同目录布局下运行：
+
+```sh
+sudo bash deploy/install.sh ./dist/vless-audit ./deploy/vless-audit.service
+curl -fsS http://127.0.0.1:18080/healthz
+curl -fsS http://127.0.0.1:18080/api/status
 ```
 
-## VPS 部署步骤
-1. 将编译好的 `vless-audit` 二进制和 `deploy/vless-audit.service`、`deploy/install.sh` 传至 VPS：
-   ```bash
-   chmod +x install.sh
-   sudo ./install.sh ./vless-audit ./vless-audit.service
-   ```
-   如需自定义网卡、监听端口和界面名称，先写入 `/etc/vless-audit.env`。例如
+安装脚本注册并启动 systemd 服务。该服务使用独立的 `vless-audit` 用户和 `CAP_NET_RAW` 读取数据，默认仅监听 `127.0.0.1:18080`。远程访问可使用 SSH 端口转发，或使用 Cloudflare Tunnel 配合 Access 对仪表盘实施认证。项目的 HTTP 接口由部署侧控制访问。 [systemd 单元](deploy/vless-audit.service)
 
-   ```ini
-   VLESS_AUDIT_IFACE=enp1s0
-   VLESS_AUDIT_LISTEN=127.0.0.1:18081
-   VLESS_AUDIT_INSTANCE_NAME="第二台 VPS"
-   VLESS_AUDIT_INBOUND_PORT=443
-   ```
+## 配置与数据
 
-   自定义端口时，在安装命令的第三个参数传入同一地址，如 `127.0.0.1:18081`。
+自定义配置写入 `/etc/vless-audit.env`，随后重启服务。如果调整监听地址，安装脚本的第三个参数也需传入该地址。
 
-   `VLESS_AUDIT_INBOUND_PORT` 默认未配置。设置为 Xray 直连入站在采集网卡上可见的 TCP 端口，多个端口用英文逗号分隔（如 `443,2443`），设置后重启 `vless-audit`。来源 IP 按 5 分钟聚合写入本地 SQLite，沿用 `VLESS_AUDIT_BUCKET_DAYS`（默认 90 天）的保留时长。
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `VLESS_AUDIT_IFACE` | `eth0` | 抓包网卡 |
+| `VLESS_AUDIT_LOCAL_IP` | 自动解析 | 可指定出站 IPv4 |
+| `VLESS_AUDIT_LISTEN` | `127.0.0.1:18080` | Web 监听地址 |
+| `VLESS_AUDIT_DB` | `/var/lib/vless-audit/audit.db` | SQLite WAL 数据库 |
+| `VLESS_AUDIT_INBOUND_PORT` | 未设置 | 逗号分隔的直连入站 TCP 端口 |
+| `VLESS_AUDIT_GEOIP_DB` | 未设置 | 本地 GeoIP 国家库路径 |
+| `VLESS_AUDIT_INSTANCE_NAME` | 未设置 | 仪表盘实例名 |
+| `VLESS_AUDIT_RECENT_HOURS` | `48` | 最近明细的保留小时数 |
+| `VLESS_AUDIT_BUCKET_DAYS` | `90` | 5 分钟聚合数据的保留天数 |
+| `VLESS_AUDIT_WEB_ONLY` | `false` | 仅运行 Web 服务，便于本地查看或测试 |
 
-   可设置 `VLESS_AUDIT_GEOIP_DB=/var/lib/vless-audit/dbip-country.mmdb` 启用来源地区分布。下载并解压 [DB-IP Country Lite MMDB](https://db-ip.com/db/download/ip-to-country-lite)，将文件放到该路径并重启服务。查询在本地完成，显示 IP 地址所属的国家或地区估算。
+更多启动参数见 `vless-audit --help`。用 SQLite 备份工具备份数据库，或在停止服务后备份状态目录。更新可复用原数据库和系统配置。旧版本已有来源 IP 连接记录会保留，流量字节从支持该字段的版本开始累计。 [配置定义](src/config.rs) · [数据库初始化](src/storage/sqlite.rs)
 
-   来源地区的色块按所选时段内各地区的隧道总流量着色，以当期最高流量为最深色。流量总览的类型占比按出站主域名归类，并包含其他域名和未识别流量。最近访问明细可以用完整域名显示更细的服务标签。
+## 可选入站 IP 屏蔽
 
-   世界地图采用内嵌的 Natural Earth 简化轮廓，按来源地区页需要加载。底图由 [Natural Earth 1:110m 国家轮廓和 1:50m 微小地区点位](https://github.com/nvkelso/natural-earth-vector/tree/v5.1.1/geojson) 生成。流量总览的主域名排行可用「看趋势」在上方图表查看该域名的分时段流量。
+Debian 13 上可安装 Python 3 和 nftables 后，给安装命令追加 `127.0.0.1:18080 --with-blocklist`。保留 `deploy/` 中的屏蔽脚本和单元文件。初次安装默认关闭。启用后，系统服务每日刷新 Spamhaus DROP 的 IPv4 与 IPv6 名单，并仅作用于配置网卡和入站 TCP 端口。刷新失败会复用最近一次有效名单。关闭后会移除专用防火墙表。 [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/)
 
-   来源 IP 页面按隧道总流量排序。上行为客户端发给 VPS 的 TCP 负载，下行为 VPS 发给客户端的 TCP 负载，均包含重传。升级前的连接记录会保留，字节数自启用新版开始累计。完成 TCP 握手的扫描也可能进入统计。经过 Cloudflare Tunnel、其他反代或 NAT 时，页面显示采集网卡实际可见的对端。
+「来源 IP → 入站 IP 屏蔽」可以查看最近 24 小时的拦截记录。每个来源显示最近一次拦截时间，每种地址最多 4096 条。已有安装可重新执行带 `--with-blocklist` 的安装命令以部署记录采集的定时器。
 
-2. 验证服务以非 root 用户 `vless-audit`（仅 `CAP_NET_RAW`）运行且仅监听 `127.0.0.1:18080`：
-   ```bash
-   ss -tlnp | grep 18080
-   curl -s http://127.0.0.1:18080/healthz
-   curl -s http://127.0.0.1:18080/api/status
-   ```
-3. 安装并配置 `cloudflared`（固定 `--protocol http2` 传输）：
-   - Tunnel Public Hostname 指向 `http://127.0.0.1:18080`；
-   - 在 Cloudflare Zero Trust 创建独立 Access 应用并关联仅允许指定邮箱的 Reusable Policy；
-   - 开启 **Protect with Access**（由 `cloudflared` 校验该应用 JWT）。
+## 开发验证
 
-### 可选入站 IP 屏蔽
-
-Debian 13 可以随 Audit 安装可选的防火墙组件。它需要系统自带 Python 3 和 nftables，安装脚本旁需保留 `vless-audit-blocklist` 及其 systemd 单元文件。
-
-```bash
-sudo ./deploy/install.sh ./dist/vless-audit ./deploy/vless-audit.service 127.0.0.1:18080 --with-blocklist
+```sh
+cargo test --locked
+python3 -m unittest discover -s deploy/tests -v
+node --check src/web/static/dashboard.js
 ```
 
-初次安装默认为关闭。在「来源 IP」页开启后，系统服务下载 [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) 的 IPv4、IPv6 名单，只匹配 `VLESS_AUDIT_IFACE` 上发往 `VLESS_AUDIT_INBOUND_PORT` 的入站 TCP。接口和端口须与 Audit 的实际采集配置一致。其他防火墙规则照常执行。开启时每天刷新名单，下载或解析失败保留最近一次有效名单。关闭后移除 Audit 的专用防火墙表。
-
-屏蔽生效后，在「来源 IP → 入站 IP 屏蔽」展开「查看实际拦截的 IP」，可查看最近 24 小时内被 Spamhaus DROP 规则丢弃过入站 TCP 包的 IPv4、IPv6 来源地址。每个地址只显示一行和最近一次拦截时间，每 30 秒从 nftables 读取一次。每种地址最多保留 4096 个，关闭屏蔽或重启服务器后从空记录开始。已有安装用 `--with-blocklist` 重新运行上面的安装命令以启用采集定时器。
+Python 测试使用模拟输入检查列表更新和防火墙规则生成。实际采集、服务安装和 nftables 联动需要 Linux 测试机。 [CI](.github/workflows/test.yml) · [部署验证脚本](deploy/smoke_test.sh)
