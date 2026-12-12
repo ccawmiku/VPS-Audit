@@ -15,7 +15,7 @@ const formats = {
   integer: new Intl.NumberFormat('zh-CN')
 };
 const views = {
-  overview: ['流量总览', '查看本机主动发起的 IPv4 TCP 80 / 443 流量与域名分布。', 'viewOverview'],
+  overview: ['流量总览', '本机出站流量 · IPv4 TCP 80 / 443', 'viewOverview'],
   sources: ['来源 IP', '按客户端 IPv4 查看直连隧道的流量和连接次数。', 'viewSources'],
   status: ['采集诊断', '检查网卡、抓包和 SQLite 落库状态。', 'viewStatus']
 };
@@ -146,7 +146,7 @@ async function refresh() {
     }
   } catch (error) {
     if (id !== requestId) return;
-    setText('requestError', `暂时无法读取审计数据。${error.message}，请重试。`);
+    setText('requestError', `暂时无法读取面板数据。${error.message}，请重试。`);
     $('requestError').hidden = false;
     setHealth('读取失败', 'error');
   } finally {
@@ -159,7 +159,6 @@ function showView() {
   state.view = Object.hasOwn(views, slug) ? slug : 'overview';
   const [title, description] = views[state.view];
   setText('pageTitle', title);
-  setText('breadcrumb', title);
   setText('pageDescription', description);
   $('dateControl').open = false;
   $('rangeBar').hidden = state.view === 'status';
@@ -196,11 +195,11 @@ function renderCurrentChart() {
 }
 
 const trafficKinds = {
-  ai: ['AI', '#7159b0'], video: ['影音与直播', '#149477'],
-  social: ['社交与通信', '#3478b6'], development: ['开发工具', '#c36a3b'],
-  cloud: ['云服务与 CDN', '#537395'], platform: ['通用平台', '#5b8170'],
-  games: ['游戏', '#c78325'], files: ['文件与网盘', '#a34d81'],
-  other: ['其他域名', '#a0a977'], unidentified: ['未识别', '#a2afbc']
+  ai: ['AI', '#8866ed'], video: ['影音与直播', '#3967ff'],
+  social: ['社交与通信', '#13bfab'], development: ['开发工具', '#ffa552'],
+  cloud: ['云服务与 CDN', '#56bcf5'], platform: ['通用平台', '#536092'],
+  games: ['游戏', '#f5cb45'], files: ['文件与网盘', '#e477b5'],
+  other: ['其他域名', '#8595b8'], unidentified: ['未识别', '#cdd5e5']
 };
 
 function renderTrafficMix(types, total) {
@@ -279,7 +278,7 @@ function renderChart({ timeline, summary }) {
     return `${fill ? `<path d="${line} L${x(count - 1)},${bottom} H${x(0)} Z" fill="url(#chartFill)"/>` : ''}
       <path d="${line}" class="chart-stroke ${key}"/>`;
   };
-  svg.innerHTML = `<defs><linearGradient id="chartFill" x2="0" y2="1"><stop stop-color="#75d5b4" stop-opacity=".44"/><stop offset="1" stop-color="#75d5b4" stop-opacity=".06"/></linearGradient></defs>
+  svg.innerHTML = `<defs><linearGradient id="chartFill" x2="0" y2="1"><stop stop-color="#497aff" stop-opacity=".44"/><stop offset="1" stop-color="#497aff" stop-opacity=".06"/></linearGradient></defs>
     ${grids}${labels}${chart ? `${series('rx', true)}${series('tx', false)}<line class="chart-guide" id="chartGuide" y1="${top}" y2="${bottom}" visibility="hidden"/>` : ''}`;
 }
 
@@ -619,7 +618,7 @@ function definitionList(items) {
 
 function renderStatus(status) {
   const instance = status.instance_name || '本机';
-  document.title = status.instance_name ? `VLESS 旁路流量审计 · ${instance}` : 'VLESS 旁路流量审计';
+  document.title = status.instance_name ? `VLESS Dashboard · ${instance}` : 'VLESS Dashboard';
   setText('instanceName', instance);
   $('instanceName').title = instance;
   setText('sidebarDb', `${bytes(status.db_size_bytes)} · 含 WAL`);
@@ -818,6 +817,16 @@ document.addEventListener('keydown', (event) => {
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refresh();
+});
+
+// Decorative contour lines, independent of traffic data.
+document.querySelectorAll('#viewOverview .metric').forEach((card, index) => {
+  const lines = Array.from({ length: 22 }, (_, i) => {
+    const peak = [14, 45, 5, 32][index];
+    return `<path d="M0 90 C50 ${98 - i * 3} 65 ${peak + i * 4} 100 ${peak + 15 + i * 2}
+      S145 ${110 - i * 5} 190 ${12 + i * 2}"/>`;
+  });
+  card.insertAdjacentHTML('afterbegin', `<svg class="contours" viewBox="0 0 180 110" aria-hidden="true">${lines.join('')}</svg>`);
 });
 
 showView();
